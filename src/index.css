@@ -1,0 +1,4 @@
+@tailwind base;@tailwind components;@tailwind utilities;
+body{@apply bg-canvas text-ink font-sans;font-variant-numeric:tabular-nums}
+@layer components{.btn{@apply min-h-12 rounded-card border border-line bg-white px-3 font-bold}.btn-go{@apply btn border-action bg-action text-white disabled:opacity-50}.field{@apply min-h-12 w-full rounded-card border border-line bg-white px-3}.sheet{@apply fixed inset-0 z-20 overflow-auto bg-canvas p-3}}
+@media print{body *{visibility:hidden}#receipt,#receipt *{visibility:visible}#receipt{position:absolute;top:0;right:0;width:80mm}@page{size:80mm auto;margin:0}}
