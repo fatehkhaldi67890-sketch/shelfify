@@ -1,48 +1,130 @@
-import {useEffect,useState} from 'react';
-import {db,money,touch,today,type Product,type Batch,type Contact} from '../db/db';
-import {receive,setStock} from '../db/stock';
-import {dz} from '../pos/util';
-import Scanner from '../pos/Scanner';
+import {useEffect,useRef,useState} from 'react';
+import {AlarmClock,PackageMinus,ClipboardCheck,ScanText,Send,MessageCircle,Percent,Undo2,Trash2,PackagePlus,Search} from 'lucide-react';
+import {useInventory,useContacts,type ProductView} from '../db/hooks';
+import {db,touch,money} from '../db/db';
+import {setStock} from '../db/stock';
+import {dz,qtyText,dateOnly,openWhatsApp} from '../utils/format';
+import {sendTelegram,stockReport} from '../utils/telegram';
+import {toStockLines,toExpiryLines} from '../utils/alerts';
+import {toast} from '../utils/toast';
+import StocktakeModal from './StocktakeModal';
+import OcrModal from './OcrModal';
+import ReceiveModal from './ReceiveModal';
 
-const empty={pid:'',name:'',barcode:'',category:'',unit:'piece',sell:'',min:'5',buy:'',q:'',exp:'',sup:''};
-export default function Inventory(){
-  const [ps,setPs]=useState<Product[]>([]),[bs,setBs]=useState<Batch[]>([]),[sups,setSups]=useState<Contact[]>([]);
-  const [f,setF]=useState(empty),[credit,setCredit]=useState(false),[cp,setCp]=useState(''),[real,setReal]=useState(''),[scan,setScan]=useState(false),[msg,setMsg]=useState('');
-  async function load(){setPs(await db.products.toArray());setBs((await db.product_batches.orderBy('expiry_date').toArray()).filter(b=>b.quantity_remaining>0));setSups(await db.contacts.where('type').equals('supplier').toArray())}
-  useEffect(()=>{load()},[]);
-  const run=async(job:()=>Promise<unknown>,ok='تم الحفظ')=>{try{await job();setMsg(ok);await load();return true}catch(e){const x=e as Error;setMsg(x.name==='ConstraintError'?'الباركود مستعمل لمنتج آخر':x.message);return false}};
-  const stockOf=(id:string)=>+bs.filter(b=>b.product_id===id).reduce((s,b)=>s+b.quantity_remaining,0).toFixed(3);
-  const near=bs.map(b=>({b,p:ps.find(p=>p.id===b.product_id),d:Math.round((Date.parse(b.expiry_date)-Date.parse(today()))/864e5)})).filter(x=>x.p&&x.d<=30);
-  const find=(code:string)=>{const p=ps.find(x=>x.barcode===code.trim());if(p){setCp(p.id);setMsg(p.name)}else setMsg('باركود غير معروف')};
-  const input=(k:keyof typeof empty,label:string,type='number')=><label className="block">{label}<input className="field" type={type} min="0" value={f[k]} onChange={e=>setF({...f,[k]:e.target.value})}/></label>;
-  const options=<>{ps.map(p=><option key={p.id} value={p.id}>{p.name} ({stockOf(p.id)})</option>)}</>;
-  const card='space-y-2 rounded-card border border-line bg-white p-3';
-  return <main className="mx-auto max-w-3xl space-y-3 p-3">
-    <p role="status" className="font-bold text-brand">{msg}</p>
-    <section className={card}><h2 className="font-bold">تنبيهات الصلاحية</h2>
-      {near.map(({b,p,d})=><div key={b.id} className="flex flex-wrap items-center gap-2 border-b border-line py-1">
-        <span className={'flex-1 '+(d<=7?'text-danger':'text-warn')}>{p!.name}: {b.quantity_remaining}، {d<0?'منتهي':`باقي ${d} يوم`}</span>
-        {d<0?<button className="btn" onClick={()=>run(()=>setStock(p!.id,0,'expired',b.id),'تم الإتلاف')}>إتلاف</button>
-          :p!.old_price?<button className="btn" onClick={()=>run(()=>db.products.update(p!.id,{sell_price:p!.old_price,old_price:undefined,...touch()}),'رجع السعر الأصلي')}>إلغاء الخصم</button>
-          :<button className="btn" onClick={()=>{const price=money(p!.sell_price*.7);if(confirm(`السعر الجديد ${dz(price)} وسعر الشراء ${dz(b.buy_price)}. تطبيق الخصم على كل كمية المنتج؟`))run(()=>db.products.update(p!.id,{sell_price:price,old_price:p!.sell_price,...touch()}))}}>خصم 30%</button>}
-      </div>)}
-      {!near.length&&<p className="text-muted">لا توجد دفعات قريبة الانتهاء</p>}</section>
-    <section className={card}><h2 className="font-bold">النواقص</h2>
-      {ps.filter(p=>stockOf(p.id)<=p.min_stock_alert).map(p=><p key={p.id}>{p.name}: {stockOf(p.id)}</p>)}</section>
-    <section className={card}><h2 className="font-bold">استلام بضاعة</h2>
-      <select aria-label="المنتج" className="field" value={f.pid} onChange={e=>setF({...f,pid:e.target.value})}><option value="">منتج جديد</option>{options}</select>
-      {!f.pid&&<>{input('name','الاسم','text')}{input('barcode','الباركود','text')}{input('category','الفئة','text')}
-        <label className="block">الوحدة<select className="field" value={f.unit} onChange={e=>setF({...f,unit:e.target.value})}><option value="piece">حبة</option><option value="weight">وزن (كغ)</option><option value="box">كرتون</option></select></label>
-        {input('sell','سعر البيع')}{input('min','حد التنبيه')}</>}
-      {input('q','الكمية')}{input('buy','سعر الشراء للوحدة')}{input('exp','تاريخ الصلاحية','date')}
-      <label className="block">المورد<select className="field" value={f.sup} onChange={e=>setF({...f,sup:e.target.value})}><option value="">بدون</option>{sups.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-      <label className="flex gap-2"><input type="checkbox" checked={credit} onChange={e=>setCredit(e.target.checked)}/>لم أدفع للمورد بعد</label>
-      <button className="btn-go w-full" onClick={async()=>{const ok=await run(()=>receive({product_id:f.pid,create:{name:f.name.trim(),barcode:f.barcode.trim(),category:f.category.trim()||'عام',unit_type:f.unit as Product['unit_type'],sell_price:+f.sell,min_stock_alert:+f.min},quantity:+f.q,buy_price:+f.buy,expiry_date:f.exp,supplier_id:f.sup||null,onCredit:credit}));if(ok){setF(empty);setCredit(false)}}}>حفظ</button></section>
-    <section className={card}><h2 className="font-bold">جرد الرف</h2>
-      <div className="flex gap-2"><input className="field" placeholder="امسح الباركود" onKeyDown={e=>{if(e.key==='Enter')find(e.currentTarget.value)}}/><button className="btn" onClick={()=>setScan(true)}>الكاميرا</button></div>
-      <select aria-label="المنتج" className="field" value={cp} onChange={e=>setCp(e.target.value)}><option value="">اختر المنتج</option>{options}</select>
-      <input className="field" type="number" min="0" placeholder="الكمية الفعلية" value={real} onChange={e=>setReal(e.target.value)}/>
-      <button className="btn w-full" disabled={!cp||real===''} onClick={async()=>{if(await run(()=>setStock(cp,+real,'count'),'تم تصحيح الكمية'))setReal('')}}>تصحيح الكمية</button></section>
-    {scan&&<Scanner onClose={()=>setScan(false)} onCode={c=>{setScan(false);find(c)}}/>}
-  </main>;
+export type InventoryIntent = 'ocr'|'expiry'|'low'|null;
+
+function countdown(days:number) {
+  if (days<0) return {text:`منتهي منذ ${-days} يوم`,cls:'bg-danger text-surface'};
+  if (days===0) return {text:'ينتهي اليوم',cls:'bg-danger text-surface'};
+  if (days<=7) return {text:`${days} أيام`,cls:'bg-warn text-ink'};
+  return {text:`${days} يوم`,cls:'bg-canvas text-muted'};
+}
+
+async function toggleClearance(p:ProductView) {
+  if (p.old_price) await db.products.update(p.id,{sell_price:p.old_price,old_price:undefined,...touch()});
+  else await db.products.update(p.id,{old_price:p.sell_price,sell_price:money(Math.round(p.sell_price*0.7/5)*5),...touch()});
+  toast(p.old_price?`أُلغي الخصم على ${p.name}`:`طُبّق خصم 30% على ${p.name}`);
+}
+
+export default function Inventory({intent,onIntentDone}:{intent:InventoryIntent;onIntentDone:()=>void}) {
+  const inv = useInventory(), suppliers = useContacts('supplier');
+  const [modal,setModal] = useState<null|'count'|'ocr'|'receive'>(null), [sending,setSending] = useState(false), [q,setQ] = useState('');
+  const expiryRef = useRef<HTMLElement>(null), lowRef = useRef<HTMLElement>(null);
+
+  useEffect(()=>{
+    if (!intent) return;
+    if (intent==='ocr') setModal('ocr');
+    else (intent==='expiry'?expiryRef:lowRef).current?.scrollIntoView({behavior:'smooth',block:'start'});
+    onIntentDone();
+  },[intent,onIntentDone]);
+
+  if (!inv) return <p className="py-10 text-center text-muted">جارٍ التحميل…</p>;
+  const {views,expiring,low} = inv;
+  const byId = new Map(views.map(v=>[v.id,v]));
+
+  const sendReport = async (kind:'all'|'expiry') => {
+    setSending(true);
+    const r = await sendTelegram(stockReport(kind==='all'?toStockLines(low):[],toExpiryLines(expiring)));
+    setSending(false);
+    toast(r.ok?(r.queued?'لا يوجد اتصال — التقرير في طابور الإرسال':'أُرسل التقرير إلى تيليغرام'):r.error,r.ok?(r.queued?'info':'ok'):'error');
+  };
+  const orderWhatsApp = (supplierId:string) => {
+    const s = suppliers?.find(x=>x.id===supplierId);
+    const text = ['السلام عليكم،','نرجو تجهيز الطلبية التالية:','',...low.map(p=>`• ${p.name}: ${qtyText(Math.max(p.min_stock_alert*2-p.stock,p.min_stock_alert),p.unit_type)}`),'','شكراً — Shelfify'].join('\n');
+    if (s?.phone) openWhatsApp(s.phone,text); else window.open(`https://wa.me/?text=${encodeURIComponent(text)}`,'_blank','noopener');
+  };
+  const writeOff = async (productId:string,batchId:string,name:string) => {
+    try { const r = await setStock(productId,0,'expired',batchId); toast(`شُطبت دفعة ${name} — خسارة ${dz(r.loss)}`) }
+    catch (e) { toast((e as Error).message,'error') }
+  };
+  const list = views.filter(v=>!q||v.name.includes(q.trim())||v.barcode.includes(q.trim())).sort((a,b)=>a.name.localeCompare(b.name,'ar'));
+
+  return <div className="flex flex-col gap-4 pb-[calc(var(--nav-h)+24px)] md:pb-6">
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <div><h1 className="text-xl font-bold">المخزون ورادار الصلاحية</h1><p className="text-sm text-muted">البيع يتم تلقائياً بنظام FEFO — الأقرب انتهاءً يخرج أولاً</p></div>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn" onClick={()=>setModal('count')}><ClipboardCheck size={18} aria-hidden/>جرد الرف السريع</button>
+        <button className="btn" onClick={()=>setModal('receive')}><PackagePlus size={18} aria-hidden/>استلام بضاعة</button>
+        <button className="btn-brand" onClick={()=>setModal('ocr')}><ScanText size={18} aria-hidden/>رادار فواتير الموردين</button>
+      </div>
+    </header>
+
+    <button className="btn-brand w-full sm:w-auto sm:self-start" disabled={sending} onClick={()=>sendReport('all')}><Send size={16} aria-hidden/>إرسال تنبيهات المخزون إلى تيليغرام</button>
+
+    <section ref={expiryRef} className="card scroll-mt-4" aria-labelledby="exp-h">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-4">
+        <h2 id="exp-h" className="flex items-center gap-2 font-bold"><AlarmClock size={20} className="text-warn" aria-hidden/>تنبيهات الصلاحية (FEFO) <span className="pill tnum bg-warn/15 text-ink">{expiring.length}</span></h2>
+        <button className="btn !min-h-9 text-xs" disabled={sending||!expiring.length} onClick={()=>sendReport('expiry')}><Send size={14} aria-hidden/>إرسال تقرير الصلاحية لتيليغرام</button>
+      </div>
+      {!expiring.length?<p className="p-6 text-center text-sm text-muted">لا توجد دفعات تنتهي خلال 30 يوماً</p>:
+      <ul className="divide-y divide-line">{expiring.map(({batch:b,product:p,days})=>{const c=countdown(days),v=byId.get(p.id)!;return <li key={b.id} className="flex flex-wrap items-center gap-3 p-4">
+        <span className={'pill tnum shrink-0 '+c.cls}>{c.text}</span>
+        <div className="min-w-0 flex-1"><p className="font-semibold">{p.name}</p>
+          <p className="tnum text-xs text-muted">{qtyText(b.quantity_remaining,p.unit_type)} — ينتهي {dateOnly(b.expiry_date)} — شراء {dz(b.buy_price)}</p></div>
+        <div className="flex w-full gap-2 sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none">
+          {days<0?<button className="btn-danger !min-h-9 text-xs" onClick={()=>writeOff(p.id,b.id,p.name)}><Trash2 size={14} aria-hidden/>شطب كتالف</button>
+          :<button className={(v.old_price?'btn':'btn-go')+' !min-h-9 text-xs'} onClick={()=>toggleClearance(v)}>
+            {v.old_price?<><Undo2 size={14} aria-hidden/>إلغاء الخصم</>:<><Percent size={14} aria-hidden/>تطبيق خصم تصفية 30%</>}</button>}
+        </div>
+      </li>})}</ul>}
+    </section>
+
+    <section ref={lowRef} className="card scroll-mt-4" aria-labelledby="low-h">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-4">
+        <h2 id="low-h" className="flex items-center gap-2 font-bold"><PackageMinus size={20} className="text-danger" aria-hidden/>النواقص <span className="pill tnum bg-danger/10 text-danger">{low.length}</span></h2>
+        {low.length>0&&<div className="flex gap-2">
+          <label htmlFor="ord-sup" className="sr-only">المورد</label>
+          <select id="ord-sup" className="field !min-h-9 !py-1 text-xs" defaultValue="" onChange={e=>{if(e.target.value)orderWhatsApp(e.target.value);e.target.value=''}}>
+            <option value="" disabled>طلب نواقص عبر واتساب…</option>{suppliers?.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select>
+          <button className="btn-go !min-h-9 text-xs" onClick={()=>orderWhatsApp(suppliers?.[0]?.id??'')}><MessageCircle size={14} aria-hidden/>طلب نواقص عبر واتساب</button>
+        </div>}
+      </div>
+      {!low.length?<p className="p-6 text-center text-sm text-muted">كل المنتجات فوق حد التنبيه</p>:
+      <ul className="divide-y divide-line">{low.map(p=><li key={p.id} className="flex items-center gap-3 p-4">
+        <div className="min-w-0 flex-1"><p className="font-semibold">{p.name}</p><p className="tnum text-xs text-muted">الحد الأدنى {qtyText(p.min_stock_alert,p.unit_type)}</p></div>
+        <b className={'tnum '+(p.stock<=0?'text-danger':'text-warn')}>{qtyText(p.stock,p.unit_type)}</b>
+      </li>)}</ul>}
+    </section>
+
+    <section className="card" aria-labelledby="all-h">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-4">
+        <h2 id="all-h" className="font-bold">كل المنتجات <span className="tnum text-sm font-normal text-muted">({views.length})</span></h2>
+        <div className="relative"><Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden/>
+          <label htmlFor="inv-q" className="sr-only">بحث</label><input id="inv-q" className="field !min-h-9 !pr-9 text-sm" placeholder="بحث…" value={q} onChange={e=>setQ(e.target.value)}/></div>
+      </div>
+      <div className="overflow-x-auto"><table className="tnum w-full min-w-[520px] text-sm">
+        <thead className="bg-canvas text-xs text-muted"><tr><th className="p-3 text-right">المنتج</th><th className="p-3 text-right">الصنف</th><th className="p-3">المخزون</th><th className="p-3">سعر البيع</th><th className="p-3">أقرب صلاحية</th></tr></thead>
+        <tbody className="divide-y divide-line">{list.map(p=><tr key={p.id}>
+          <td className="p-3 font-semibold">{p.name}</td><td className="p-3 text-muted">{p.category}</td>
+          <td className={'p-3 text-center '+(p.stock<=p.min_stock_alert?'font-bold text-danger':'')}>{qtyText(p.stock,p.unit_type)}</td>
+          <td className="p-3 text-center">{dz(p.sell_price)}{p.old_price&&<span className="pill mr-1 bg-action/10 text-action">-30%</span>}</td>
+          <td className={'p-3 text-center '+(p.nearestDays!==undefined&&p.nearestDays<=7?'font-bold text-warn':'text-muted')}>{p.nearestExpiry&&p.nearestExpiry<'9999'?dateOnly(p.nearestExpiry):'—'}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>
+
+    {modal==='count'&&<StocktakeModal products={views} onClose={()=>setModal(null)}/>}
+    {modal==='ocr'&&<OcrModal onClose={()=>setModal(null)}/>}
+    {modal==='receive'&&<ReceiveModal products={views} onClose={()=>setModal(null)}/>}
+  </div>;
 }
